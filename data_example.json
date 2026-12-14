@@ -1,0 +1,33 @@
+{
+  "station_status": {
+    "station_id": 213688169, // important
+    "num_bikes_available": 22, // important
+    "numBikesAvailable": 22,
+    "num_bikes_available_types": [
+      // important
+      {
+        "mechanical": 4
+      },
+      {
+        "ebike": 18
+      }
+    ],
+    "num_docks_available": 13, // important
+    "numDocksAvailable": 13,
+    "is_installed": 1, // important
+    "is_returning": 1, // important
+    "is_renting": 1, // important
+    "last_reported": 1797216440, // important
+    "stationCode": "16107",
+    "station_opening_hours": null
+  },
+  "station_information": {
+    "station_id": 213688169,
+    "stationCode": "16107",
+    "name": "Benjamin Godard - Victor Hugo", // Important
+    "lat": 48.865983, // Important
+    "lon": 2.275725, // important
+    "capacity": 35, // Important
+    "station_opening_hours": null
+  }
+}
