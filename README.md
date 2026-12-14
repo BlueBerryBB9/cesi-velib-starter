@@ -76,6 +76,69 @@ python scripts/velib_live.py
 
 Le script actualise l'affichage toutes les 60 secondes. Arrêt avec `Ctrl+C`.
 
+## Jour 1 - Producteur Kafka et consommation Spark
+
+### Dépendances
+
+Après avoir créé et activé l'environnement virtuel :
+
+```bash
+pip install -r requirements.txt
+```
+
+### Créer le topic Kafka
+
+```bash
+docker exec cesi-kafka /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server localhost:9092 \
+  --create --if-not-exists \
+  --topic velib-stations \
+  --partitions 1 --replication-factor 1
+```
+
+Vérifier les topics :
+
+```bash
+docker exec cesi-kafka /opt/kafka/bin/kafka-topics.sh \
+  --bootstrap-server localhost:9092 --list
+```
+
+### Publier les données Vélib'
+
+Dans un premier terminal :
+
+```bash
+python src/velib_producer.py
+```
+
+Le producteur interroge les API d'état et d'information toutes les 60 secondes (paramètre `VELIB_REFRESH_SECONDS`) et publie un message JSON par station dans `velib-stations`. Les deux flux sont rapprochés par `station_id`. Chaque message contient les compteurs disponibles, l'état de la station, `last_reported`, `collected_at` et, lorsque disponible, le nom, les coordonnées et la capacité de la station.
+
+Vérifier la réception avec le consommateur Kafka inclus dans Kafka :
+
+```bash
+docker exec cesi-kafka /opt/kafka/bin/kafka-console-consumer.sh \
+  --bootstrap-server localhost:9092 \
+  --topic velib-stations --from-beginning
+```
+
+Arrêter le consommateur avec `Ctrl+C`.
+
+### Lire le flux avec Spark
+
+Avec les services Docker démarrés, lancer l'application depuis le conteneur Spark compatible avec Spark 3.5.6 :
+
+```bash
+docker cp src/velib_kafka_spark.py cesi-spark-master:/tmp/velib_kafka_spark.py
+docker exec cesi-spark-master mkdir -p /tmp/.ivy2
+docker exec -e KAFKA_BOOTSTRAP_SERVERS=kafka:29092 cesi-spark-master \
+  /opt/spark/bin/spark-submit \
+  --conf spark.jars.ivy=/tmp/.ivy2 \
+  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6 \
+  /tmp/velib_kafka_spark.py
+```
+
+Spark se connecte à Kafka, parse la valeur JSON selon un schéma explicite et affiche les lignes structurées dans la console. L'interface du cluster Spark reste disponible sur http://localhost:8080.
+
 ### Endpoints utilisés
 
 Flux de disponibilité :
