@@ -8,12 +8,12 @@ services:
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENERS: PLAINTEXT://:29092,EXTERNAL://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
@@ -40,8 +40,10 @@ services:
     ports:
       - "7077:7077"
       - "8080:8080"
+      - "4040:4040"
     volumes:
       - spark_data:/opt/spark/work
+      - ./velib_streaming.py:/opt/spark/work-dir/velib_streaming.py:ro
     restart: unless-stopped
 
   spark-worker:
@@ -55,6 +57,7 @@ services:
       SPARK_WORKER_CORES: 2
       SPARK_WORKER_MEMORY: 2G
       SPARK_WORKER_WEBUI_PORT: 8081
+      SPARK_WORKER_DIR: /tmp/spark-worker-work
     ports:
       - "8081:8081"
     volumes:
@@ -66,12 +69,63 @@ services:
     container_name: cesi-mongodb
     hostname: mongodb
     ports:
-      - "27017:27017"
+      - "27018:27017"
     volumes:
       - mongodb_data:/data/db
+    restart: unless-stopped
+
+  airflow:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+      network: host
+    container_name: cesi-airflow
+    command: ["bash", "/opt/airflow/scripts/start_airflow.sh"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      spark-master:
+        condition: service_started
+      mongodb:
+        condition: service_started
+    environment:
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      VELIB_REFRESH_SECONDS: "60"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_TOPIC: velib-stations
+      MONGO_URI: mongodb://mongodb:27017
+      SPARK_MASTER_URL: spark://spark-master:7077
+      SPARK_DRIVER_HOST: airflow
+      SPARK_CHECKPOINT_LOCATION: /opt/airflow/spark-checkpoints
+    ports:
+      - "8082:8080"
+    volumes:
+      - ./airflow/dags:/opt/airflow/dags
+      - ./airflow/scripts:/opt/airflow/scripts
+      - ./velib_streaming.py:/opt/airflow/spark/velib_streaming.py:ro
+      - airflow_spark_checkpoints:/opt/airflow/spark-checkpoints
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+      network: host
+    container_name: cesi-velib-dashboard
+    depends_on:
+      - mongodb
+    environment:
+      MONGO_URI: mongodb://mongodb:27017
+      MONGO_DATABASE: velib
+      DASHBOARD_REFRESH_SECONDS: "30"
+    ports:
+      - "8501:8501"
     restart: unless-stopped
 
 volumes:
   kafka_data:
   spark_data:
   mongodb_data:
+  airflow_spark_checkpoints:

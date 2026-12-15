@@ -1,171 +1,61 @@
-# Projet CESI — Vélib' Real-Time Analytics
+# Pipeline Vélib' en temps réel
 
-Socle technique Docker pour le projet fil rouge. Ce dépôt fournit uniquement les services nécessaires au démarrage de l'environnement et un petit script de vérification/consultation des deux API Vélib'. **Le pipeline de données reste à concevoir et à développer par les apprenants.**
+Le pipeline suit la chaîne API GBFS → Kafka → Spark Structured Streaming → MongoDB. Airflow ne contient que l'ordonnancement : son DAG appelle successivement les scripts de collecte/publication puis de soumission Spark et de vérification MongoDB.
 
-## Technologies démarrées
+## Démarrage local
 
-- Apache Kafka — `localhost:9092`
-- Apache Spark Master — `spark://localhost:7077`
-- Spark Master UI — http://localhost:8080
-- Spark Worker UI — http://localhost:8081
-- MongoDB — `mongodb://localhost:27017`
-
-Les données Kafka, Spark et MongoDB sont conservées dans des volumes Docker nommés.
-
-## Prérequis
-
-- Docker Engine
-- Docker Compose v2 (`docker compose`)
-- Python 3.10+ uniquement pour exécuter le script local
-
-## 1. Démarrer les services
-
-Depuis la racine du dépôt :
+Airflow rejoint automatiquement le réseau Compose commun à Kafka, Spark et MongoDB. Il n'utilise ni le socket Docker ni un identifiant de groupe Docker. Le fichier Spark est monté en lecture seule au démarrage dans le Master (`/opt/spark/work-dir/velib_streaming.py`) et dans Airflow (`/opt/airflow/spark/velib_streaming.py`). La soumission reste en mode client, donc le driver lit la copie montée dans Airflow.
 
 ```bash
-docker compose up -d
-```
-
-Vérifier l'état des conteneurs :
-
-```bash
+docker compose up --build -d
 docker compose ps
 ```
 
-Consulter les journaux :
+Au démarrage, Airflow initialise sa base et crée l'utilisateur `admin` (mot de passe `admin`) s'il n'existe pas déjà. Le service est accessible sur <http://localhost:8082>. `velib_realtime_pipeline` s'exécute chaque minute, avec une seule exécution active à la fois. Ces identifiants sont réservés à l'environnement pédagogique local; change-les avant toute exposition réseau.
+Le tableau de bord Streamlit est accessible sur <http://localhost:8501>. Il lit MongoDB en lecture seule et actualise les données toutes les 30 secondes.
+
+Les supports de cours et scripts de démonstration sont conservés dans [`references/`](./references/).
+
+## Étapes automatisées
+
+1. `api_to_kafka.py` interroge `station_status.json` et `station_information.json`, joint les flux par `station_id`, ajoute `collected_at`, crée le topic `velib-stations` s'il manque et publie un message JSON par station dans Kafka.
+2. `submit_spark_and_verify.py` soumet le script monté à Spark 3.5.6 depuis le réseau Compose, avec les connecteurs Kafka et MongoDB 10.3.0, puis vérifie que `velib.stations` contient des documents.
+3. Le dashboard affiche l'état courant et l'historique des changements conservés dans MongoDB.
+
+Le job Spark utilise `availableNow` : il traite les messages disponibles puis termine, ce qui permet à Airflow de lancer le cycle suivant. Il n'y a pas de `docker cp` : Compose monte le script dans les conteneurs au démarrage. Les checkpoints sont conservés dans le volume Docker `airflow_spark_checkpoints`.
+Les répertoires temporaires des applications Spark sur le Worker sont créés sous `/tmp/spark-worker-work`; le checkpoint durable du driver reste dans le volume dédié.
+
+## Vérification
+
+Vérifier le topic et les messages :
 
 ```bash
-docker compose logs -f
-```
-
-Arrêter les services sans supprimer les données :
-
-```bash
-docker compose down
-```
-
-Réinitialiser également les données persistées (attention : suppression des volumes) :
-
-```bash
-docker compose down -v
-```
-
-## 2. Vérifier les API Vélib'
-
-Le script `scripts/velib_live.py` interroge les deux endpoints publics et affiche un aperçu dans le terminal. Il ne publie rien dans Kafka, n'enregistre rien dans MongoDB et ne réalise pas le pipeline du projet.
-
-### Créer et activer un environnement Python (facultatif)
-
-Linux / macOS :
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python scripts/velib_live.py
-```
-
-Windows PowerShell :
-
-```powershell
-py -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-python scripts/velib_live.py
-```
-
-Le script actualise l'affichage toutes les 60 secondes. Arrêt avec `Ctrl+C`.
-
-## Jour 1 - Producteur Kafka et consommation Spark
-
-### Dépendances
-
-Après avoir créé et activé l'environnement virtuel :
-
-```bash
-pip install -r requirements.txt
-```
-
-### Créer le topic Kafka
-
-```bash
-docker exec cesi-kafka /opt/kafka/bin/kafka-topics.sh \
-  --bootstrap-server localhost:9092 \
-  --create --if-not-exists \
-  --topic velib-stations \
-  --partitions 1 --replication-factor 1
-```
-
-Vérifier les topics :
-
-```bash
-docker exec cesi-kafka /opt/kafka/bin/kafka-topics.sh \
+docker compose exec kafka /opt/kafka/bin/kafka-topics.sh \
   --bootstrap-server localhost:9092 --list
-```
 
-### Publier les données Vélib'
-
-Dans un premier terminal :
-
-```bash
-python src/velib_producer.py
-```
-
-Le producteur interroge les API d'état et d'information toutes les 60 secondes (paramètre `VELIB_REFRESH_SECONDS`) et publie un message JSON par station dans `velib-stations`. Les deux flux sont rapprochés par `station_id`. Chaque message contient les compteurs disponibles, l'état de la station, `last_reported`, `collected_at` et, lorsque disponible, le nom, les coordonnées et la capacité de la station.
-
-Vérifier la réception avec le consommateur Kafka inclus dans Kafka :
-
-```bash
-docker exec cesi-kafka /opt/kafka/bin/kafka-console-consumer.sh \
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
   --bootstrap-server localhost:9092 \
-  --topic velib-stations --from-beginning
+  --topic velib-stations --from-beginning --max-messages 3
 ```
 
-Arrêter le consommateur avec `Ctrl+C`.
-
-### Lire le flux avec Spark
-
-Avec les services Docker démarrés, lancer l'application depuis le conteneur Spark compatible avec Spark 3.5.6 :
+Vérifier les résultats MongoDB :
 
 ```bash
-docker cp src/velib_kafka_spark.py cesi-spark-master:/tmp/velib_kafka_spark.py
-docker exec cesi-spark-master mkdir -p /tmp/.ivy2
-docker exec -e KAFKA_BOOTSTRAP_SERVERS=kafka:29092 cesi-spark-master \
-  /opt/spark/bin/spark-submit \
-  --conf spark.jars.ivy=/tmp/.ivy2 \
-  --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6 \
-  /tmp/velib_kafka_spark.py
+docker compose exec mongodb mongosh --quiet --eval '
+const dbVelib = db.getSiblingDB("velib");
+print("stations=" + dbVelib.stations.countDocuments());
+print("station_history=" + dbVelib.station_history.countDocuments());
+'
 ```
 
-Spark se connecte à Kafka, parse la valeur JSON selon un schéma explicite et affiche les lignes structurées dans la console. L'interface du cluster Spark reste disponible sur http://localhost:8080.
+`stations` contient le dernier état connu par station, `station_history` les changements observés et `station_state` conserve l'empreinte métier utilisée par Spark pour ignorer un relevé inchangé : `collected_at` est ignoré, tandis que `last_reported` et les autres champs métier sont comparés. Les instantanés sont des relevés de disponibilité, pas des locations individuelles.
 
-### Endpoints utilisés
+## Dépannage
 
-Flux de disponibilité :
+```bash
+docker compose logs -f airflow
+docker compose logs -f dashboard
+docker compose logs -f kafka spark-master mongodb
+```
 
-https://velib-metropole-opendata.smovengo.cloud/opendata/Velib_Metropole/station_status.json
-
-Informations descriptives des stations :
-
-https://velib-metropole-opendata.smovengo.cloud/opendata/Velib_Metropole/station_information.json
-
-## 3. Travail à réaliser par les apprenants
-
-À partir de ce socle, les apprenants doivent notamment concevoir et réaliser :
-
-1. Le producteur Python et la collecte périodique.
-2. La création et l'utilisation du topic Kafka `velib-stations`.
-3. La consommation et les traitements avec Spark Structured Streaming.
-4. Les transformations, agrégations et checkpoints.
-5. La persistance des données ou indicateurs dans MongoDB.
-6. La restitution des résultats et la documentation du projet.
-
-Aucun code de pipeline, topic précréé, job Spark ou schéma MongoDB n'est fourni volontairement.
-
-## Remarques
-
-- Les ports exposés sont destinés à un environnement pédagogique local.
-- Les identifiants de connexion ne sont pas configurés : MongoDB est démarré sans authentification pour simplifier le TP local. Ne pas exposer cet environnement sur un réseau public.
-- Kafka est configuré en mode KRaft mono-nœud, adapté à un atelier local et non à la production.
-- Les instantanés successifs de l'API ne représentent pas des événements individuels de location.
-# cesi-velib-starter
+Les journaux de démarrage d'Airflow se consultent avec `docker compose logs -f airflow`.
