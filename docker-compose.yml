@@ -1,6 +1,6 @@
 services:
   kafka:
-    image: apache/kafka:3.9.1
+    image: apache/kafka:4.3.2
     container_name: cesi-kafka
     hostname: kafka
     ports:
@@ -14,12 +14,13 @@ services:
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LOG_DIRS: /tmp/kafka-logs
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
     volumes:
-      - kafka_data:/var/lib/kafka/data
+      - kafka_data:/tmp/kafka-logs
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
       interval: 10s
@@ -29,7 +30,11 @@ services:
     restart: unless-stopped
 
   spark-master:
-    image: apache/spark:3.5.6
+    image: cesi-spark:4.3.0-python3.14
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+      network: host
     container_name: cesi-spark-master
     hostname: spark-master
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
@@ -47,7 +52,11 @@ services:
     restart: unless-stopped
 
   spark-worker:
-    image: apache/spark:3.5.6
+    image: cesi-spark:4.3.0-python3.14
+    build:
+      context: .
+      dockerfile: spark/Dockerfile
+      network: host
     container_name: cesi-spark-worker
     hostname: spark-worker
     command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
@@ -89,16 +98,16 @@ services:
       mongodb:
         condition: service_started
     environment:
-      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: "admin:admin"
       VELIB_REFRESH_SECONDS: "60"
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       KAFKA_TOPIC: velib-stations
       MONGO_URI: mongodb://mongodb:27017
       SPARK_MASTER_URL: spark://spark-master:7077
       SPARK_DRIVER_HOST: airflow
-      SPARK_CHECKPOINT_LOCATION: /opt/airflow/spark-checkpoints
+      SPARK_CHECKPOINT_LOCATION: /opt/airflow/spark-checkpoints/velib-v2
     ports:
       - "8082:8080"
     volumes:

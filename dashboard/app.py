@@ -1,10 +1,13 @@
 import os
 
 import pandas as pd
+import requests
 import streamlit as st
 from pymongo import MongoClient
 from pymongo.errors import PyMongoError
 from streamlit_autorefresh import st_autorefresh
+
+from recommendations import geocode_address, nearest_station
 
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DATABASE = os.getenv("MONGO_DATABASE", "velib")
@@ -71,9 +74,7 @@ def load_dashboard_data(uri, database_name):
 
 def numeric_total(rows, field):
     return sum(
-        value
-        for row in rows
-        if isinstance((value := row.get(field)), (int, float))
+        value for row in rows if isinstance((value := row.get(field)), (int, float))
     )
 
 
@@ -90,7 +91,9 @@ def apply_filters(rows, search, condition):
         ]
 
     if condition == "Vélos disponibles":
-        filtered = [row for row in filtered if (row.get("num_bikes_available") or 0) > 0]
+        filtered = [
+            row for row in filtered if (row.get("num_bikes_available") or 0) > 0
+        ]
     elif condition == "Station vide":
         filtered = [row for row in filtered if row.get("num_bikes_available") == 0]
     elif condition == "Sans bornette libre":
@@ -112,7 +115,9 @@ st.caption("Disponibilité des stations · états courants enregistrés dans Mon
 
 with st.sidebar:
     st.header("Filtres")
-    station_search = st.text_input("Rechercher une station", placeholder="Nom, ID ou code")
+    station_search = st.text_input(
+        "Rechercher une station", placeholder="Nom, ID ou code"
+    )
     station_condition = st.selectbox(
         "Afficher",
         [
@@ -126,15 +131,20 @@ with st.sidebar:
     if st.button("Actualiser maintenant", use_container_width=True):
         load_dashboard_data.clear()
 
+changes = []
 try:
     stations, changes = load_dashboard_data(MONGO_URI, MONGO_DATABASE)
 except PyMongoError as error:
     st.error(f"MongoDB est indisponible : {error}")
-    st.info("Vérifiez que les conteneurs tournent et que le pipeline a écrit des données.")
+    st.info(
+        "Vérifiez que les conteneurs tournent et que le pipeline a écrit des données."
+    )
     st.stop()
 
 if not stations:
-    st.info("Aucune station n'est encore enregistrée. Lancez le DAG Airflow puis actualisez.")
+    st.info(
+        "Aucune station n'est encore enregistrée. Lancez le DAG Airflow puis actualisez."
+    )
     st.stop()
 
 total_bikes = numeric_total(stations, "num_bikes_available")
@@ -178,9 +188,66 @@ map_rows = [
     and isinstance(row.get("lon"), (int, float))
 ]
 
-stations_tab, map_tab, changes_tab = st.tabs(
-    ["Stations", "Carte", "Derniers changements"]
+recommendation_tab, stations_tab, map_tab, changes_tab = st.tabs(
+    ["Recommandation", "Stations", "Carte", "Derniers changements"]
 )
+with recommendation_tab:
+    st.subheader("Trouver un vélo près d'une adresse")
+    st.caption(
+        "L'adresse saisie est transmise au service public de géocodage "
+        "de la Géoplateforme (IGN)."
+    )
+    with st.form("bike_recommendation_form"):
+        address = st.text_input("Adresse", placeholder="Ex. 10 rue de Rivoli, Paris")
+        submitted = st.form_submit_button("Rechercher les stations les plus proches")
+
+    if submitted:
+        st.session_state.pop("bike_recommendation", None)
+        try:
+            latitude, longitude = geocode_address(address)
+        except requests.RequestException as error:
+            st.error(f"Le service de géocodage est indisponible : {error}")
+        except ValueError as error:
+            st.error(str(error))
+        else:
+            st.session_state["bike_recommendation"] = {
+                "address": address.strip(),
+                "latitude": latitude,
+                "longitude": longitude,
+            }
+
+    recommendation = st.session_state.get("bike_recommendation")
+    if recommendation:
+        st.caption(
+            f"Stations les plus proches de « {recommendation['address']} » "
+            "(distance à vol d'oiseau)."
+        )
+        bike_columns = st.columns(2)
+        for column, title, bike_field in (
+            (bike_columns[0], "Vélo mécanique", "mechanical_bikes_available"),
+            (bike_columns[1], "Vélo électrique", "ebike_bikes_available"),
+        ):
+            station, distance_km = nearest_station(
+                stations,
+                recommendation["latitude"],
+                recommendation["longitude"],
+                bike_field,
+            )
+            with column:
+                st.markdown(f"#### {title}")
+                if station is None:
+                    st.info(f"Aucune station avec {title.lower()} disponible.")
+                    continue
+                st.write(f"**{station.get('name') or 'Station sans nom'}**")
+                st.metric("Vélos disponibles", f"{station[bike_field]:,}")
+                if distance_km is not None:
+                    distance_text = (
+                        f"{distance_km * 1000:.0f} m"
+                        if distance_km < 1
+                        else f"{distance_km:.2f} km"
+                    )
+                    st.caption(f"À {distance_text}")
+
 with stations_tab:
     st.subheader(f"Stations ({len(filtered_stations)})")
     if filtered_stations:
@@ -193,9 +260,13 @@ with stations_tab:
                 "stationCode": st.column_config.TextColumn("Code"),
                 "name": st.column_config.TextColumn("Station"),
                 "num_bikes_available": st.column_config.NumberColumn("Vélos"),
-                "mechanical_bikes_available": st.column_config.NumberColumn("Mécaniques"),
+                "mechanical_bikes_available": st.column_config.NumberColumn(
+                    "Mécaniques"
+                ),
                 "ebike_bikes_available": st.column_config.NumberColumn("Électriques"),
-                "num_docks_available": st.column_config.NumberColumn("Bornettes libres"),
+                "num_docks_available": st.column_config.NumberColumn(
+                    "Bornettes libres"
+                ),
                 "capacity": st.column_config.NumberColumn("Capacité"),
                 "is_installed": st.column_config.NumberColumn("Installée"),
                 "is_renting": st.column_config.NumberColumn("Loue"),
@@ -234,7 +305,9 @@ with changes_tab:
                 "station_id": st.column_config.TextColumn("ID station"),
                 "name": st.column_config.TextColumn("Station"),
                 "num_bikes_available": st.column_config.NumberColumn("Vélos"),
-                "num_docks_available": st.column_config.NumberColumn("Bornettes libres"),
+                "num_docks_available": st.column_config.NumberColumn(
+                    "Bornettes libres"
+                ),
             },
         )
     else:

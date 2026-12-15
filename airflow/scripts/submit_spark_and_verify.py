@@ -13,8 +13,8 @@ SPARK_DRIVER_HOST = os.getenv("SPARK_DRIVER_HOST", "airflow")
 SPARK_SCRIPT = "/opt/airflow/spark/velib_streaming.py"
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://mongodb:27017")
 SPARK_PACKAGES = (
-    "org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.6,"
-    "org.mongodb.spark:mongo-spark-connector_2.12:10.3.0"
+    "org.apache.spark:spark-sql-kafka-0-10_2.13:4.3.0,"
+    "org.mongodb.spark:mongo-spark-connector_2.13:11.2.0"
 )
 
 
@@ -41,6 +41,8 @@ def _submit_spark():
         "spark.driver.bindAddress=0.0.0.0",
         "--conf",
         "spark.jars.ivy=/opt/airflow/.ivy2",
+        "--conf",
+        "spark.sql.execution.pythonUDF.arrow.enabled=false",
         "--packages",
         SPARK_PACKAGES,
         SPARK_SCRIPT,

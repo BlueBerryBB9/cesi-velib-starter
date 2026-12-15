@@ -1,0 +1,6 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv-airflow/bin/python",
+  "python.analysis.extraPaths": [
+    "${workspaceFolder}/airflow/scripts"
+  ]
+}

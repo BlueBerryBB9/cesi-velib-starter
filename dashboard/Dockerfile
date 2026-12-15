@@ -6,6 +6,7 @@ COPY dashboard/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 
 COPY dashboard/app.py /app/app.py
+COPY dashboard/recommendations.py /app/recommendations.py
 
 EXPOSE 8501
 

@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-airflow/
 venv/
 .env
 
@@ -12,3 +13,5 @@ data/
 # IDE
 .vscode/
 .idea/
+!.vscode/
+!.vscode/settings.json
